@@ -64,8 +64,7 @@ flowchart TB
 
     APP -->|"chama"| SYS
     SYS -->|"libSystem, GCD, Mach, TSD"| RT
-    RT -->|"syscalls e libc"| AND
-    H <-->|"JNI"| J
+    RT <-->|"syscalls e libc · frames e eventos por JNI"| AND
 ```
 
 ### 1. Carregar: `loader.c`, `dyld.c`
