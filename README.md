@@ -42,35 +42,30 @@ Cada chamada ao "sistema" cai numa camada que responde como o iOS responde, mont
 
 ```mermaid
 flowchart TB
-    subgraph APP["App iOS (.ipa, Mach-O arm64, sem alteração)"]
-        A1["código do app<br/>Swift · Objective-C · C"]
+    subgraph APP["📱 App iOS: .ipa, Mach-O arm64, sem nenhuma alteração"]
+        direction LR
+        A1["Swift"] ~~~ A2["Objective-C"] ~~~ A3["C / C++"]
     end
 
-    subgraph SYSROOT["Sysroot: frameworks de código aberto, compilados como dylibs Darwin"]
-        S1["SwiftUI (OpenSwiftUI) · UIKit do lab"]
-        S2["Foundation · CoreFoundation · ICU"]
-        S3["runtime Swift · libobjc · libc++ · Combine"]
+    subgraph SYS["🧩 Sysroot: frameworks de código aberto, compilados como dylibs Darwin"]
+        direction LR
+        S1["SwiftUI · UIKit"] ~~~ S2["Foundation · CoreFoundation · ICU"] ~~~ S3["Swift runtime · libobjc · libc++"]
     end
 
-    subgraph RT["Runtime nativo (native/, C + asm)"]
-        L["loader.c + dyld.c<br/>Mach-O, fixups, binding, dlopen"]
-        D["libsystem*.c<br/>libSystem sobre a bionic"]
-        Q["dispatch.c · mach_ports.c<br/>GCD e portas Mach"]
-        P["platform.c · tramp.S<br/>TSD, locks, ABI variádica"]
-        H["swiftui_host.c + jni.c<br/>frames, eventos, texto"]
+    subgraph RT["⚙️ Runtime nativo: native/, em C e assembly"]
+        direction LR
+        L["loader · dyld<br/>Mach-O, fixups, binding"] ~~~ D["libSystem<br/>sobre a bionic"] ~~~ Q["GCD · portas Mach<br/>TSD · locks"] ~~~ H["ponte de UI<br/>frames · toques · texto"]
     end
 
-    subgraph AND["Android"]
-        J["SwiftUIView.java<br/>Canvas · RenderNode · AGSL"]
-        B["bionic · kernel Linux"]
+    subgraph AND["🤖 Android"]
+        direction LR
+        J["SwiftUIView<br/>Canvas · RenderNode · AGSL"] ~~~ B["bionic · kernel Linux"]
     end
 
-    A1 --> S1 & S2 & S3
-    S1 --> H
-    S1 & S2 & S3 --> D & Q & P
-    L -. carrega e liga .-> APP & SYSROOT
-    D & Q & P --> B
-    H <--> J
+    APP -->|"chama"| SYS
+    SYS -->|"libSystem, GCD, Mach, TSD"| RT
+    RT -->|"syscalls e libc"| AND
+    H <-->|"JNI"| J
 ```
 
 ### 1. Carregar: `loader.c`, `dyld.c`
