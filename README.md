@@ -136,3 +136,8 @@ dois níveis falha.
 
 `exit()` ou falha em qualquer thread encerra o processo inteiro (as outras threads são desenroladas por um sinal só
 quando estão em código do guest, ou nos pontos de espera do runtime), como no iOS.
+
+## Licença
+
+MIT (`LICENSE`). Dependências baixadas no build, não incluídas no repositório: lzfse (BSD-3-Clause,
+`tools/fetch-lzfse.sh`) e os ícones Phosphor (MIT, `tools/fetch-phosphor.sh`).
