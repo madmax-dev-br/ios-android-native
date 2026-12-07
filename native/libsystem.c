@@ -1010,7 +1010,8 @@ static double dsh_wcstold(const wchar_t *s, wchar_t **e) { return wcstod(s, e); 
 // ======================= table =======================
 extern void dv_printf(void), dv_fprintf(void), dv_sprintf(void), dv_snprintf(void), dv_asprintf(void), dv_dprintf(void),
   dv_sprintf_chk(void), dv_snprintf_chk(void), dv_scanf(void), dv_sscanf(void), dv_fscanf(void), dv_open(void),
-  dv_openat(void), dv_fcntl(void), dv_syslog(void), dsh_chkstk_darwin(void);
+  dv_openat(void), dv_fcntl(void), dv_syslog(void), dsh_chkstk_darwin(void),
+  dsh_setjmp(void), dsh__setjmp(void), dsh_sigsetjmp(void), dsh_longjmp(void), dsh__longjmp(void);
 // bionic's fortify entry points have the same signatures as Darwin's
 extern void *__memcpy_chk(void *, const void *, size_t, size_t);
 extern void *__memmove_chk(void *, const void *, size_t, size_t);
@@ -1101,6 +1102,8 @@ static const host_sym table[] = {
   D(exp2f), D(log10f), D(log2f), D(remainderf),
   D(wcslen), D(wmemchr), D(wmemcmp), D(wcstol), D(wcstoll), D(wcstoul), D(wcstoull), D(wcstod), D(wcstof), S("_wcstold", dsh_wcstold), S("_vm_deallocate", dsh_vm_deallocate), S("_abort", dsh_abort), S("_atexit", dsh_atexit), S("___cxa_atexit", dsh_cxa_atexit),
   S("___stack_chk_fail", dsh_stack_chk_fail), S("___stack_chk_guard", &g_stack_chk_guard), S("___assert_rtn", dsh_assert_rtn),
+  S("_setjmp", dsh_setjmp), S("__setjmp", dsh__setjmp), S("_sigsetjmp", dsh_sigsetjmp),
+  S("_longjmp", dsh_longjmp), S("__longjmp", dsh__longjmp), S("_siglongjmp", dsh_longjmp),
   S("___chkstk_darwin", dsh_chkstk_darwin), S("_dyld_stub_binder", dsh_dyld_stub_binder), S("__tlv_bootstrap", dsh_tlv_thunk),
   S("_getenv", guest_getenv), D(getpid), D(getppid), S("_sysconf", dsh_sysconf), S("_getpagesize", dsh_getpagesize),
   S("___error", dsh_error), S("__NSGetExecutablePath", dsh_NSGetExecutablePath),

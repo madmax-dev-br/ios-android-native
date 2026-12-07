@@ -164,3 +164,88 @@ dsh_tsd_common:
     .size dsh_tsd_common, .-dsh_tsd_common
 
     .section .note.GNU-stack,"",%progbits
+
+    .text
+    .p2align 2
+// setjmp / longjmp with Darwin arm64 jmp_buf semantics (int[48], sigjmp_buf int[49]), in the lab's layout:
+// x19-x30 at 0, sp at 96, d8-d15 at 112, the saved signal mask at 176, "mask saved" at 184. setjmp and sigsetjmp(b, 1)
+// save the thread's mask and longjmp / siglongjmp restore it; _setjmp / _longjmp leave the mask alone, as on Darwin.
+.macro JB_SAVE
+    stp x19, x20, [x0, #0]
+    stp x21, x22, [x0, #16]
+    stp x23, x24, [x0, #32]
+    stp x25, x26, [x0, #48]
+    stp x27, x28, [x0, #64]
+    stp x29, x30, [x0, #80]
+    mov x9, sp
+    str x9, [x0, #96]
+    stp d8, d9, [x0, #112]
+    stp d10, d11, [x0, #128]
+    stp d12, d13, [x0, #144]
+    stp d14, d15, [x0, #160]
+.endm
+
+    .globl dsh__setjmp
+    .type dsh__setjmp, %function
+dsh__setjmp:
+    JB_SAVE
+    str wzr, [x0, #184]
+    mov w0, #0
+    ret
+    .size dsh__setjmp, .-dsh__setjmp
+
+    .globl dsh_setjmp
+    .type dsh_setjmp, %function
+dsh_setjmp:
+    JB_SAVE
+    mov w1, #1
+    str w1, [x0, #184]
+    add x0, x0, #176
+    b dsh_jmp_savemask              // returns 0 to setjmp's caller (x30 is still the caller's)
+    .size dsh_setjmp, .-dsh_setjmp
+
+    .globl dsh_sigsetjmp
+    .type dsh_sigsetjmp, %function
+dsh_sigsetjmp:
+    JB_SAVE
+    cmp w1, #0
+    cset w2, ne
+    str w2, [x0, #184]
+    cbz w1, 1f
+    add x0, x0, #176
+    b dsh_jmp_savemask
+1:  mov w0, #0
+    ret
+    .size dsh_sigsetjmp, .-dsh_sigsetjmp
+
+    .globl dsh__longjmp
+    .type dsh__longjmp, %function
+dsh__longjmp:
+    ldp x19, x20, [x0, #0]
+    ldp x21, x22, [x0, #16]
+    ldp x23, x24, [x0, #32]
+    ldp x25, x26, [x0, #48]
+    ldp x27, x28, [x0, #64]
+    ldp x29, x30, [x0, #80]
+    ldr x9, [x0, #96]
+    mov sp, x9
+    ldp d8, d9, [x0, #112]
+    ldp d10, d11, [x0, #128]
+    ldp d12, d13, [x0, #144]
+    ldp d14, d15, [x0, #160]
+    cmp w1, #0
+    csinc w0, w1, wzr, ne           // the value, or 1 for 0
+    ret
+    .size dsh__longjmp, .-dsh__longjmp
+
+    .globl dsh_longjmp
+    .type dsh_longjmp, %function
+dsh_longjmp:                        // also siglongjmp: the mask comes back when the setjmp saved it
+    ldr w2, [x0, #184]
+    cbz w2, dsh__longjmp
+    stp x0, x1, [sp, #-16]!
+    add x0, x0, #176
+    bl dsh_jmp_restoremask
+    ldp x0, x1, [sp], #16
+    b dsh__longjmp
+    .size dsh_longjmp, .-dsh_longjmp

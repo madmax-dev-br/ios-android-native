@@ -66,7 +66,7 @@ public class MainActivity extends Activity implements SwiftUIView.Host {
         try {
             for (String g : getAssets().list("guests")) row.addView(button(g, () -> runAsset(g)));
         } catch (IOException e) { append("[ui] " + e + "\n"); }
-        row.addView(button("Abrir .ipa / Mach-O…", this::pick));
+        row.addView(button("Abrir .ipa / .app.zip / Mach-O…", this::pick));
         row.addView(button("Limpar", () -> { text.setLength(0); console.setText(""); }));
 
         scroll = new ScrollView(this);
@@ -79,7 +79,7 @@ public class MainActivity extends Activity implements SwiftUIView.Host {
         consoleRoot = root;
         SwiftUIView.host = this;
         SwiftUIView.context = this;
-        append("Escolha um exemplo embutido ou abra um .ipa/Mach-O (build de desenvolvimento, não criptografado).\n");
+        append("Escolha um exemplo embutido ou abra um .ipa, um .zip de um .app (aparelho ou simulador arm64) ou um Mach-O (build de desenvolvimento, não criptografado).\n");
         poll();
         // development hook: adb push a file to the app's external files dir, then
         //   am start -n lab.iosnative/.MainActivity -e run <file name> [-e args "<launch arguments, space-separated>"]
@@ -259,27 +259,33 @@ public class MainActivity extends Activity implements SwiftUIView.Host {
         return o.toByteArray();
     }
 
-    /** .ipa = zip with Payload/<Name>.app/; the executable is named by Info.plist's CFBundleExecutable. The whole
-     *  bundle is written under {@code into}, and the runtime copies it into the app's container. */
+    /** .ipa = zip with Payload/<Name>.app/; also a zip of the .app folder itself (as the Finder or `zip -r` makes it,
+     *  at any depth: the iOS Simulator has no .ipa, its build is the folder). The bundle is the first <Name>.app/ in the
+     *  archive (one app per archive; macOS's __MACOSX/ entries are skipped); the executable is named by Info.plist's
+     *  CFBundleExecutable. The whole bundle is written under {@code into}, and the runtime copies it into the app's
+     *  container. */
     static final class Ipa {
         static final class Result { String summary; String executableName; byte[] executable; File appDir; }
 
         static Result extract(byte[] zip, File into) throws IOException {
             Result r = new Result();
-            String appDir = null; byte[] plist = null;
+            String appDir = null, prefix = null; byte[] plist = null;
             java.util.Map<String, byte[]> top = new java.util.HashMap<>();
             String base = into.getCanonicalPath() + File.separator;
             try (ZipInputStream z = new ZipInputStream(new java.io.ByteArrayInputStream(zip))) {
                 ZipEntry e;
                 while ((e = z.getNextEntry()) != null) {
                     String n = e.getName();
-                    if (!n.startsWith("Payload/") || e.isDirectory()) continue;
-                    String rest = n.substring(8);
-                    int slash = rest.indexOf('/');
-                    if (slash < 0 || !rest.substring(0, slash).endsWith(".app")) continue;
-                    String app = rest.substring(0, slash), inApp = rest.substring(slash + 1);
-                    if (appDir == null) appDir = app; else if (!appDir.equals(app)) continue;   // one app per archive
-                    File out = new File(into, rest);
+                    if (e.isDirectory() || n.startsWith("__MACOSX/")) continue;
+                    if (prefix == null) {
+                        int at = n.indexOf(".app/");
+                        if (at < 0) continue;
+                        prefix = n.substring(0, at + 5);
+                        appDir = n.substring(n.lastIndexOf('/', at) + 1, at + 4);
+                    }
+                    if (!n.startsWith(prefix)) continue;                                       // one app per archive
+                    String inApp = n.substring(prefix.length());
+                    File out = new File(new File(into, appDir), inApp);
                     if (!out.getCanonicalPath().startsWith(base)) continue;                    // no entry may leave the folder
                     byte[] data = readAll(z);
                     out.getParentFile().mkdirs();
@@ -287,7 +293,7 @@ public class MainActivity extends Activity implements SwiftUIView.Host {
                     if (inApp.equals("Info.plist")) plist = data; else if (!inApp.contains("/")) top.put(inApp, data);
                 }
             }
-            if (appDir == null) { r.summary = "nenhum Payload/*.app no arquivo"; return r; }
+            if (appDir == null) { r.summary = "nenhum <Nome>.app no arquivo (um .ipa ou um .zip da pasta .app)"; return r; }
             String exe = plist != null ? Plist.string(plist, "CFBundleExecutable") : null;
             String bundleId = plist != null ? Plist.string(plist, "CFBundleIdentifier") : null;
             if (exe == null) exe = appDir.substring(0, appDir.length() - 4);

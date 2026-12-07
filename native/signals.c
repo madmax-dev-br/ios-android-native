@@ -113,6 +113,9 @@ static int set_mask(int how, const uint32_t *set, uint32_t *old) {
   return 0;
 }
 static int s_pthread_sigmask(int how, const uint32_t *set, uint32_t *old) { return set_mask(how, set, old); }
+// setjmp's and longjmp's mask (tramp.S): the thread's mask into the jmp_buf, and back
+int dsh_jmp_savemask(uint32_t *slot) { set_mask(1, NULL, slot); return 0; }
+void dsh_jmp_restoremask(const uint32_t *slot) { set_mask(3, slot, NULL); }
 static int s_sigprocmask(int how, const uint32_t *set, uint32_t *old) { int r = set_mask(how, set, old); if (r) { guest_set_errno(r); return -1; } return 0; }
 static int bsd_mask(uint32_t m) { uint32_t old = t_mask; t_mask = m & ~UNBLOCKABLE; deliver_pending(); return (int)old; }
 static int s_sigblock(uint32_t m) { return bsd_mask(t_mask | m); }

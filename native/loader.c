@@ -483,22 +483,24 @@ static macho_image *load_image(uint8_t *file, size_t len, const char *path, int 
   if (__builtin_bswap32(magic) == FAT_MAGIC || __builtin_bswap32(magic) == FAT_MAGIC_64) {
     int is64 = __builtin_bswap32(magic) == FAT_MAGIC_64;
     uint32_t nfat = __builtin_bswap32(((const struct fat_header *)file)->nfat_arch);
-    const uint8_t *found = NULL; size_t flen = 0; int saw_arm64e = 0;
+    const uint8_t *found = NULL; size_t flen = 0; int saw_arm64e = 0, saw_x86 = 0;
     for (uint32_t i = 0; i < nfat; i++) {
       uint32_t ct, cs; uint64_t o, s;
       if (is64) { const struct fat_arch_64 *a = (const void *)(file + 8 + 32 * i);
         ct = __builtin_bswap32(a->cputype); cs = __builtin_bswap32(a->cpusubtype); o = __builtin_bswap64(a->offset); s = __builtin_bswap64(a->size); }
       else { const struct fat_arch *a = (const void *)(file + 8 + 20 * i);
         ct = __builtin_bswap32(a->cputype); cs = __builtin_bswap32(a->cpusubtype); o = __builtin_bswap32(a->offset); s = __builtin_bswap32(a->size); }
+      if (ct == 0x01000007) saw_x86 = 1;   // CPU_TYPE_X86_64
       if (ct != CPU_TYPE_ARM64) continue;
       if ((cs & CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) { saw_arm64e = 1; continue; }
       if (o + s <= len) { found = file + o; flen = s; }
     }
-    if (!found) { fail(err, errlen, "%s: %s", path, saw_arm64e ? "only an arm64e slice (pointer authentication): not supported yet" : "universal binary without an arm64 slice"); return NULL; }
+    if (!found) { fail(err, errlen, "%s: %s", path, saw_arm64e ? "only an arm64e slice (pointer authentication): not supported yet" : saw_x86 ? "only an x86_64 slice (an Intel Mac simulator build): its machine code cannot run on an arm64 CPU; build for arm64" : "universal binary without an arm64 slice"); return NULL; }
     uint8_t *thin = malloc(flen); memcpy(thin, found, flen); free(file); file = thin; len = flen; memcpy(&magic, file, 4);
   }
   if (len < 32 || magic != MH_MAGIC_64) { fail(err, errlen, "%s: not a 64-bit Mach-O", path); return NULL; }
   const struct mach_header_64 *mh = (const void *)file;
+  if (mh->cputype == 0x01000007) { fail(err, errlen, "%s: x86_64 (an Intel Mac simulator build): its machine code cannot run on an arm64 CPU; build for arm64", path); return NULL; }
   if (mh->cputype != CPU_TYPE_ARM64) { fail(err, errlen, "%s: cputype 0x%x is not arm64", path, mh->cputype); return NULL; }
   if ((mh->cpusubtype & CPU_SUBTYPE_MASK) == CPU_SUBTYPE_ARM64E) { fail(err, errlen, "%s: arm64e (pointer authentication): not supported yet", path); return NULL; }
   if (mh->filetype != MH_EXECUTE && mh->filetype != MH_DYLIB && mh->filetype != 0x8 /* MH_BUNDLE */) { fail(err, errlen, "%s: filetype %u not loadable", path, mh->filetype); return NULL; }
@@ -566,7 +568,9 @@ static macho_image *load_image(uint8_t *file, size_t len, const char *path, int 
     lcp += lc->cmdsize;
   }
   if (is_main && !img->has_main) { fail(err, errlen, "%s: no LC_MAIN entry point", path); return NULL; }
-  if (!strcmp(img->platform, "iOS Simulator")) { fail(err, errlen, "%s: iOS Simulator build; a device (iphoneos) build is needed", path); return NULL; }
+  // An arm64 iOS Simulator build is the same machine code, Mach-O and ABI as a device build, linked against the same
+  // install names (the simulator runtime is the iOS userland built for a Mac): it runs as the device's, named in the run.
+  if (!strcmp(img->platform, "iOS Simulator") && is_main) console_printf("[runtime] %s: an iOS Simulator build (arm64), run as on the device\n", img->short_name);
   if (lo == UINT64_MAX) { fail(err, errlen, "%s: no mappable segment", path); return NULL; }
 
   int svc = 0, sites = count_sites(img, mh, &svc);

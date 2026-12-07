@@ -70,7 +70,9 @@ flowchart TB
 ### 1. Carregar: `loader.c`, `dyld.c`
 
 O carregador lê o Mach-O (fat ou não) e **recusa pelo nome** o que não deve rodar: binários criptografados
-(`cryptid != 0`), arm64e e builds de simulador. Depois ele faz o trabalho do dyld:
+(`cryptid != 0`), arm64e e builds só para Intel (x86_64). Builds de **aparelho e de simulador arm64** rodam do mesmo
+jeito: o simulador usa o mesmo código de máquina, o mesmo formato e os mesmos nomes de biblioteca. Depois o
+carregador faz o trabalho do dyld:
 
 - mapeia os segmentos **abaixo do limite de endereço do iOS**, porque o objc4 guarda ponteiros de classe em 36 bits
   (`guestheap.c`);
@@ -144,6 +146,7 @@ No caminho de pintura:
 | Suíte de Foundation do projeto irmão: 192 programas C, ObjC e Swift | **190 de 192** iguais |
 | 23 apps SwiftUI de exemplo: primeiro frame comparado com o oráculo | idênticos byte a byte, exceto o que depende do relógio e das marcas de vidro |
 | SwiftUI no APK: navegação, abas, listas, formulários, gestos, imagens, vidro, texto | abrem, desenham e respondem ao toque |
+| Os mesmos 20 exemplos compilados para o **simulador** (arm64) | rodam; 15 com o primeiro frame idêntico ao do build de aparelho, os outros diferem só no relógio |
 
 Desempenho, rolando uma lista com cartões e vidro: o app gera cada frame em **~0,8 ms** de CPU, e o Android pinta
 a 60 fps com a GPU. Os números e as condições de cada medição estão em [docs/DETALHES.md](docs/DETALHES.md).
@@ -165,6 +168,15 @@ Abrir um `.ipa` (build de desenvolvimento, não criptografado):
 ```bash
 adb push MeuApp.ipa /sdcard/Android/data/lab.iosnative/files/
 adb shell am start -n lab.iosnative/.MainActivity -e run MeuApp.ipa
+```
+
+Um build de **simulador** (arm64) não tem `.ipa`, só a pasta `MeuApp.app`: compacte a pasta (no Finder ou com
+`zip -r`) e abra o `.zip` do mesmo jeito, ou pelo botão "Abrir" do app:
+
+```bash
+ditto -c -k --keepParent Build/Products/Debug-iphonesimulator/MeuApp.app MeuApp.zip
+adb push MeuApp.zip /sdcard/Android/data/lab.iosnative/files/
+adb shell am start -n lab.iosnative/.MainActivity -e run MeuApp.zip
 ```
 
 Rodar um programa pela linha de comando do aparelho:
@@ -197,7 +209,7 @@ docs/        ESTUDO.md (viabilidade e roteiro) e DETALHES.md (cada módulo, resu
 
 ## Limitações
 
-- Só builds de desenvolvimento, sem criptografia, de arm64 para aparelho (não arm64e, não simulador).
+- Só builds de desenvolvimento, sem criptografia, de arm64 (aparelho ou simulador; não arm64e nem x86_64).
 - Um app por vez, e as imagens não são liberadas entre execuções.
 - Partes do sistema ainda faltam e falham pelo nome: rede do URLSession, alguns tipos de dispatch source, dispatch
   I/O, `sigaltstack`.

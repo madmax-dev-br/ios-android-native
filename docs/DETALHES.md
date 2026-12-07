@@ -6,7 +6,8 @@ navegador com um motor arm64→wasm). Estudo de viabilidade, projetos existentes
 
 ## Estado (MVP + Objective-C + Swift + Concurrency + Foundation)
 
-- `native/loader.c`: carrega Mach-O arm64 (fat ou não), recusa por nome `cryptid != 0`, arm64e e builds de simulador;
+- `native/loader.c`: carrega Mach-O arm64 (fat ou não), recusa por nome `cryptid != 0`, arm64e e builds só x86_64 (aceita builds de
+  simulador arm64, que usam o mesmo código de máquina e os mesmos nomes de biblioteca, e diz isso na execução);
   carrega as dylibs que o app linka a partir de um *sysroot* (`@rpath`, `@loader_path`, export trie com re-export e
   resolver, ordinais de dois níveis, membros da libSystem), aplica chained fixups ou opcodes dyld-info, roda
   inicializadores na ordem do dyld e `main` numa thread de 8 MB. Nas imagens do runtime (nunca nas do app), cada
@@ -45,7 +46,9 @@ navegador com um motor arm64→wasm). Estudo de viabilidade, projetos existentes
   o `Info.plist` de cada framework gerado como o aparelho do lab mostra. O dyld informa caminhos do guest (`/usr/lib/...`,
   `.../X.app/Frameworks/...`) e, quando a busca de dois níveis falha numa biblioteca carregada, faz a busca plana como o
   dyld (classes que o SDK lista em Foundation e moram no CFNetwork). `getcwd`/`realpath` respondem caminhos do guest.
-- `native/tramp.S`: trampolins Darwin-variádicos, `___chkstk_darwin`, thunk de TLV.
+- `native/tramp.S`: trampolins Darwin-variádicos, `___chkstk_darwin`, thunk de TLV, `setjmp`/`longjmp` (layout do
+  lab no `jmp_buf` Darwin; `setjmp`/`sigsetjmp(b, 1)` guardam e restauram a máscara de sinais, `_setjmp` não; teste
+  `guest/setjmp`, saída idêntica à do macOS).
 - `native/faults.c`: crash do app → relatório (sinal, offset no `__TEXT`, ou nome do símbolo não resolvido).
 - Import não implementado → endereço numa região `PROT_NONE`; só falha se for **usado**, e falha pelo nome.
 - `android/`: Activity com exemplos embutidos e "Abrir .ipa / Mach-O" (lê `Info.plist` binário/XML).
