@@ -1,0 +1,7 @@
+.work/
+.DS_Store
+*.ipa
+*.apk
+*.keystore
+*.jks
+local.properties
