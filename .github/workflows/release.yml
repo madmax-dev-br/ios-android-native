@@ -4,9 +4,11 @@
 # name. The sysroot (the open-source iOS userland) comes from the ios-browser-lab's public site at the commit pinned in
 # tools/fetch-sysroot.py, each file checked against the site's sha256.
 #
-# Signing: the repository secrets ANDROID_KEYSTORE_BASE64 (a PKCS12 or JKS keystore, base64), ANDROID_KEYSTORE_PASSWORD,
-# ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Every release is signed with that key, so a newer APK installs over an
-# older one. Without the secrets the run stops by name instead of publishing an APK no later release could update.
+# Signing: with the repository secrets ANDROID_KEYSTORE_BASE64 (a PKCS12 or JKS keystore, base64),
+# ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD every release is signed with that key, so a
+# newer APK installs over an older one. Without them (the current choice) the APK is signed with a debug key made on
+# the runner, a different one each run: installing a newer release means uninstalling the older one first, and the
+# release notes say so.
 name: Release
 
 on:
@@ -53,9 +55,11 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::The release key is missing: set the repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD"
-            exit 1
+            echo "::warning::No release key in the repository secrets: the APK is signed with a debug key made on this runner"
+            echo "SIGNED_WITH=debug" >> "$GITHUB_ENV"
+            exit 0
           fi
+          echo "SIGNED_WITH=release" >> "$GITHUB_ENV"
           echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
           echo "APK_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
 
@@ -96,6 +100,11 @@ jobs:
             echo
             echo "Ou baixe o APK no aparelho e abra-o (permita instalar de fontes desconhecidas)."
             echo
+            if [ "$SIGNED_WITH" = debug ]; then
+              echo "> Este APK é assinado com uma chave de debug, diferente a cada release. Para instalar uma versão nova,"
+              echo "> desinstale a anterior antes (\`adb uninstall lab.iosnative\`)."
+              echo
+            fi
             echo "## Rodar um app iOS"
             echo
             echo "No app, toque em **Abrir .ipa / .app.zip / Mach-O…** e escolha um build de desenvolvimento arm64,"

@@ -197,7 +197,8 @@ adb shell 'cd /data/local/tmp && IOSRUN_ROOT=/data/local/tmp/root IOSRUN_SYSROOT
 As suítes ficam em `tools/`: `regressions.sh`, `swiftui-examples.sh` e `lab-foundation-tests.sh`.
 
 **Releases:** um tag `v*` (`git tag v0.2.0 && git push origin v0.2.0`) dispara `.github/workflows/release.yml`, que
-compila tudo num runner macOS, assina o APK com a chave de release (secrets do repositório) e publica o APK, o
+compila tudo num runner macOS, assina o APK (com a chave de release dos secrets do repositório, se houver; senão com uma chave de debug, e aí
+cada versão nova pede desinstalar a anterior) e publica o APK, o
 `iosrun` e as licenças na página de Releases.
 
 ## Estrutura
