@@ -47,7 +47,16 @@ cli() {
 # install paths. Lab-built from source; no Apple binary.
 sysroot() {
   SI="$ROOT/../ios-browser-lab/ios-binary/macho/.work/system-image/usr/lib"
-  [ -f "$SI/libobjc.A.dylib" ] || { echo "  sysroot: $SI not built (run the lab's objc build); dylib guests will not load" >&2; mkdir -p "$W/sysroot"; return 0; }
+  # Without a built lab next to this checkout (or with SYSROOT_FROM=site): the lab's published system image, downloaded
+  # from its public site at a pinned commit and checked file by file (tools/fetch-sysroot.py)
+  if [ "${SYSROOT_FROM:-}" = site ] || [ ! -f "$SI/libobjc.A.dylib" ]; then
+    python3 "$ROOT/tools/fetch-sysroot.py" "$W/site-sysroot"
+    rm -rf "$W/sysroot"; mkdir -p "$W/sysroot"
+    cp -R "$W/site-sysroot/System" "$W/site-sysroot/usr" "$W/site-sysroot/.notices" "$W/sysroot/"
+    node "$ROOT/tools/framework-plists.mjs" "$W/site-sysroot/.labjs" "$W/sysroot"
+    echo "sysroot -> $W/sysroot (from the lab's site)"
+    return 0
+  fi
   # the lab's whole system image (all built from open source by the lab): usr/lib and its frameworks, links resolved
   rm -rf "$W/sysroot"; mkdir -p "$W/sysroot"
   cp -RL "$SI/.." "$W/sysroot/usr"
@@ -88,11 +97,25 @@ apk() {
   sysroot && cp -R "$W/sysroot" "$A/assets/sysroot"
   javac --release 11 -cp "$PLATFORM" -d "$A/classes" $(find "$ROOT/android/src" -name '*.java')
   "$BT/d8" --release --min-api 29 --lib "$PLATFORM" --output "$A" $(find "$A/classes" -name '*.class')
-  "$BT/aapt2" link -o "$A/base.apk" --manifest "$ROOT/android/AndroidManifest.xml" -I "$PLATFORM" --min-sdk-version 29 --target-sdk-version 35 -A "$A/assets"
+  # the licenses of what the APK carries: this project's notice, and the sysroot's components when it came from the site
+  mkdir -p "$A/assets/notices"; cp "$ROOT/NOTICE.md" "$A/assets/notices/"
+  [ -d "$W/sysroot/.notices" ] && cp "$W/sysroot/.notices"/* "$A/assets/notices/" && rm -rf "$A/assets/sysroot/.notices"
+  # APK_VERSION_NAME / APK_VERSION_CODE (the release pipeline: the tag and the run number) replace the manifest's
+  VER=(); [ -n "${APK_VERSION_NAME:-}" ] && VER=(--version-name "$APK_VERSION_NAME" --version-code "${APK_VERSION_CODE:-1}" --replace-version)
+  "$BT/aapt2" link -o "$A/base.apk" --manifest "$ROOT/android/AndroidManifest.xml" -I "$PLATFORM" --min-sdk-version 29 --target-sdk-version 35 ${VER[@]+"${VER[@]}"} -A "$A/assets"
   ( cd "$A" && zip -q base.apk classes.dex lib/arm64-v8a/libiosnative.so )
   "$BT/zipalign" -f -p 16 "$A/base.apk" "$A/aligned.apk"
-  "$BT/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android --key-pass pass:android \
-    --out "$W/ios-native.apk" "$A/aligned.apk"
+  # APK_KEYSTORE (+ APK_KEYSTORE_PASS, APK_KEY_ALIAS, APK_KEY_PASS) signs a release; otherwise the debug key, made the
+  # way the Android tools make it when there is none
+  if [ -n "${APK_KEYSTORE:-}" ]; then
+    "$BT/apksigner" sign --ks "$APK_KEYSTORE" --ks-pass env:APK_KEYSTORE_PASS --ks-key-alias "${APK_KEY_ALIAS:-release}" \
+      --key-pass env:APK_KEY_PASS --out "$W/ios-native.apk" "$A/aligned.apk"
+  else
+    DKS="$HOME/.android/debug.keystore"
+    [ -f "$DKS" ] || { mkdir -p "$HOME/.android"; keytool -genkeypair -keystore "$DKS" -storepass android -keypass android -alias androiddebugkey \
+      -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000 >/dev/null 2>&1; }
+    "$BT/apksigner" sign --ks "$DKS" --ks-pass pass:android --key-pass pass:android --out "$W/ios-native.apk" "$A/aligned.apk"
+  fi
   echo "apk -> $W/ios-native.apk"
 }
 

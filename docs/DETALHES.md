@@ -81,9 +81,12 @@ Pintura no APK, além do op stream do lab:
 - **Liquid Glass**: o SwiftUI do lab marca cada vidro com as ops `glass` (forma, variante, tint, esquema) e `endGlass` em volta do resultado medido (branch `android-liquid-glass` do ios-browser-lab, `GlassBackdropMarker.swift`; a página do lab ignora as marcas e desenha como antes). O APK desenha o vidro a partir do que está atrás (`GlassPainter.java`): o frame até o vidro num RenderNode, lente de borda (AGSL, Android 13+), blur e uma matriz de cor resolvida exatamente dos dois fundos medidos no Simulador (branco e azul), recortado na forma, com tint e aro. Raio do blur e lente: NOT YET MEASURED. Conferido: no vidro do LabShowcase sobre gradiente, o "Normal" sai (184, 204, 255) no APK contra (184, 201, 251) no Simulador; nos exemplos, tirando as ops `glass`/`endGlass`, os frames continuam idênticos aos oráculos. Ainda falta: a barra de abas do UIKit (UITabBarController) e a barra inferior, o campo de busca, a sheet e o menu do SwiftUI ficam com o resultado medido. Os ícones das abas do SwiftUI usam a fonte própria medida no Simulador (engrenagem de 23,7 pt) e `.symbolVariant(.fill)`, que agora chega ao nome do símbolo (`gearshape.fill`); casa e grade saem 1 a 7 pt mais estreitas porque os desenhos do Phosphor têm outra proporção. Na barra de abas do UIKit (UITabBarController), um SF Symbol sai na forma `.fill`, num quadrado de 24⅓ pt a 11⅔ pt do topo da barra, medidos no Simulador (`UITabBar.m` do lab); no APK os ícones do showcase ficam com 19 a 24 pt contra 23 a 25,7 pt no iPhone. Para usar o UIKit de outra cópia do lab: `LAB_UIKIT=<lab>/ios-binary/uikit/.work/out`. Para usar um SwiftUI de outra cópia do lab: `LAB_SWIFTUI_ABI=<lab>/ios-binary/abi/.work ./build.sh`.
 
 Requer Xcode (SDK iPhoneOS), Android SDK com NDK, build-tools e `platforms/android-*`, JDK 17+. Sem gradle. O
-sysroot é o system-image inteiro do `ios-browser-lab` ao lado, já construído por ele (libobjc, libc++, libSystem
-membros, runtime Swift completo, CoreFoundation, Foundation, ICU com dados; mais Combine), código aberto, nenhum binário
-da Apple: ~105 MB, e o APK fica com ~36 MB. O app copia o sysroot dos assets uma vez por instalação.
+sysroot é o system-image do `ios-browser-lab` (libobjc, libc++, libSystem membros, runtime Swift completo,
+CoreFoundation, Foundation, ICU com dados, Combine, SwiftUI...), código aberto, nenhum binário da Apple. Vem do lab ao
+lado, se estiver construído, ou do site público do lab num commit fixado (`tools/fetch-sysroot.py`: 4361 arquivos,
+~130 MB baixados, cada um conferido pelo tamanho e sha256 do manifesto; `SYSROOT_FROM=site` força). Com o sysroot do
+site o APK fica com ~45 MB e leva as licenças dos componentes em `assets/notices/`. O app copia o sysroot dos assets
+uma vez por instalação.
 
 ```bash
 ./build.sh            # guests + iosrun (CLI) + APK em .work/

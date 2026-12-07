@@ -153,10 +153,17 @@ a 60 fps com a GPU. Os números e as condições de cada medição estão em [do
 
 ## Compilar e rodar
 
-**Requisitos:** Xcode (SDK iPhoneOS), Android SDK com NDK e build-tools, JDK 17+. Não usa Gradle.
+**Só quer usar?** Baixe o APK pronto na página de [Releases](https://github.com/madmax-dev-br/ios-android-native/releases/latest)
+e instale num Android arm64 (Android 10 ou mais novo): `adb install -r ios-native-lab-<versão>.apk`, ou abra o
+arquivo no próprio aparelho.
 
-O sysroot (frameworks de código aberto já compilados) vem do projeto irmão `ios-browser-lab`, que precisa estar ao
-lado deste e já construído.
+**Requisitos para compilar:** Xcode (SDK iPhoneOS), Android SDK com NDK e build-tools, JDK 17+, Node e Python 3.
+Não usa Gradle.
+
+O sysroot (as bibliotecas de código aberto já compiladas: libobjc, Swift, Foundation, ICU, SwiftUI...) é baixado do
+site público do [ios-browser-lab](https://github.com/madmax-dev-br/ios-browser-lab-site) num commit fixado
+(`tools/fetch-sysroot.py`), cada arquivo conferido pelo sha256. Com o projeto `ios-browser-lab` construído ao lado
+deste, o build usa o sysroot dele; `SYSROOT_FROM=site` força o download.
 
 ```bash
 ./build.sh                      # programas de teste + iosrun (CLI) + APK, tudo em .work/
@@ -188,6 +195,10 @@ adb shell 'cd /data/local/tmp && IOSRUN_ROOT=/data/local/tmp/root IOSRUN_SYSROOT
 ```
 
 As suítes ficam em `tools/`: `regressions.sh`, `swiftui-examples.sh` e `lab-foundation-tests.sh`.
+
+**Releases:** um tag `v*` (`git tag v0.2.0 && git push origin v0.2.0`) dispara `.github/workflows/release.yml`, que
+compila tudo num runner macOS, assina o APK com a chave de release (secrets do repositório) e publica o APK, o
+`iosrun` e as licenças na página de Releases.
 
 ## Estrutura
 

@@ -1,0 +1,123 @@
+# Builds the APK from source and publishes it as a GitHub release.
+#
+# Runs when a tag v* is pushed (git tag v0.2.0 && git push origin v0.2.0), or by hand from the Actions tab with a tag
+# name. The sysroot (the open-source iOS userland) comes from the ios-browser-lab's public site at the commit pinned in
+# tools/fetch-sysroot.py, each file checked against the site's sha256.
+#
+# Signing: the repository secrets ANDROID_KEYSTORE_BASE64 (a PKCS12 or JKS keystore, base64), ANDROID_KEYSTORE_PASSWORD,
+# ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD. Every release is signed with that key, so a newer APK installs over an
+# older one. Without the secrets the run stops by name instead of publishing an APK no later release could update.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to build and publish (for example v0.2.0); created on the default branch if it does not exist'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    runs-on: macos-15   # Xcode (the iOS test programs) and the Android SDK; arm64
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag && github.sha || github.ref }}
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Android SDK packages
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" --install "ndk;27.1.12297006" "build-tools;35.0.0" "platforms;android-35" >/dev/null
+          ls "$ANDROID_HOME/ndk" "$ANDROID_HOME/build-tools"
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::The release key is missing: set the repository secrets ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          echo "APK_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build (test programs, CLI, APK)
+        env:
+          SYSROOT_FROM: site
+          ANDROID_HOME: ${{ env.ANDROID_HOME }}
+          APK_VERSION_NAME: ${{ env.TAG }}
+          APK_VERSION_CODE: ${{ github.run_number }}
+          APK_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          APK_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          APK_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: ./build.sh all
+
+      - name: Check the APK
+        run: |
+          BT="$ANDROID_HOME/build-tools/35.0.0"
+          "$BT/apksigner" verify --print-certs .work/ios-native.apk | grep -E "certificate (DN|SHA-256)"
+          "$BT/aapt2" dump badging .work/ios-native.apk | head -1
+          unzip -l .work/ios-native.apk | grep -E "libiosnative.so|assets/sysroot/usr/lib/libobjc.A.dylib|assets/notices/THIRD_PARTY.md"
+
+      - name: Release files
+        run: |
+          mkdir -p dist
+          cp .work/ios-native.apk "dist/ios-native-lab-$TAG.apk"
+          cp .work/iosrun "dist/iosrun-$TAG-android-arm64"
+          cp NOTICE.md .work/sysroot/.notices/THIRD_PARTY.md .work/sysroot/.notices/licenses.html dist/
+          ( cd dist && shasum -a 256 * > SHA256SUMS.txt )
+          SITE_COMMIT=$(sed -n "s/^COMMIT = '\([0-9a-f]*\)'.*/\1/p" tools/fetch-sysroot.py)
+          {
+            echo "APK pronto para instalar num Android arm64 (Android 10 ou mais novo)."
+            echo
+            echo "## Instalar"
+            echo
+            echo '```bash'
+            echo "adb install -r ios-native-lab-$TAG.apk"
+            echo '```'
+            echo
+            echo "Ou baixe o APK no aparelho e abra-o (permita instalar de fontes desconhecidas)."
+            echo
+            echo "## Rodar um app iOS"
+            echo
+            echo "No app, toque em **Abrir .ipa / .app.zip / Mach-O…** e escolha um build de desenvolvimento arm64,"
+            echo "sem criptografia: um \`.ipa\` de aparelho ou um \`.zip\` da pasta \`.app\` de um build de simulador."
+            echo
+            echo "## Conteúdo"
+            echo
+            echo "- \`ios-native-lab-$TAG.apk\`: o app (runtime, pintura e o sysroot de código aberto)"
+            echo "- \`iosrun-$TAG-android-arm64\`: o mesmo runtime como programa de linha de comando (\`adb shell\`)"
+            echo "- \`THIRD_PARTY.md\`, \`licenses.html\`, \`NOTICE.md\`: os componentes de terceiros e as licenças"
+            echo "- \`SHA256SUMS.txt\`"
+            echo
+            echo "Sysroot: [ios-browser-lab-site@${SITE_COMMIT:0:12}](https://github.com/madmax-dev-br/ios-browser-lab-site/tree/$SITE_COMMIT/engines/binary/runtime)."
+            echo "Código: commit ${GITHUB_SHA:0:12}."
+          } > notes.md
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --title "iOS Native Lab $TAG" --notes-file notes.md --target "$GITHUB_SHA"
+          fi
