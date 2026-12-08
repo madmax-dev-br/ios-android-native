@@ -19,7 +19,8 @@ typedef struct {
 void swiftui_set_embedder(const swiftui_embedder *e);
 // events, as swiftui_host_next_event answers them: 0 frame (time ms), 1 pointer (phase 0 down / 1 move / 2 up / 3 cancel,
 // x, y, time ms), 2 wheel, 3 environment (dark, scale, dynamic type index or -1), 4 safe area, 5 text input (+ text),
-// 7 open URL (+ text), 8 scene phase, -1 quit
+// 7 open URL (+ text), 8 scene phase, 13 screen resized (width, height, scale, safe area top, leading, bottom, trailing,
+// interface orientation or 0: SwiftUI reads the first seven, UIKit all eight), -1 quit
 void swiftui_post_event(int kind, const double *v, int nv, const char *text, size_t len);
 void swiftui_close(void);   // the next event the guest asks for is quit
 void swiftui_host_reset(void);

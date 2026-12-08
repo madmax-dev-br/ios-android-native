@@ -113,6 +113,31 @@ tela ou físico, composição do IME, colar) e devolve o texto como o evento 5 d
 teclado, senha, multilinha e a tecla de envio vêm dos flags do campo. Ainda falta: a altura do teclado não é passada ao
 app (o teclado cobre o fundo da tela; reportado pelo nome) e a seleção por toque no texto.
 
+Sincronizado com o ios-browser-lab em 2026-12-08 (site `d3ac993` = lab `de01523`, `tools/fetch-sysroot.py`). O sysroot novo
+traz o que mudou no UIKit, SwiftUI, runtime Swift, objc e Foundation do lab; do lado do host foram portados:
+- **Listas de métodos ordenadas** (patch `0003-lab-system-method-lists` do objc4 do lab): o libobjc ordena no lugar as
+  listas de métodos das imagens do sistema, como o construtor do shared cache faz num aparelho. O loader deixa as páginas
+  de `__TEXT,__objc_methlist` das imagens do sysroot graváveis (e executáveis quando dividem a página com código); sem isso
+  todo programa parava em `libobjc+0x25da8`.
+- **Símbolos customizados** de catálogos (`.symbolset`, `uikit_host_symbol_glyph`): `car_symbol_glyph` em `car.c`, port de
+  `symbol-glyph.mjs`; nos dois catálogos de teste do lab sai idêntico ao JS em todos os pesos e tamanhos.
+- **Imagens HEIF** de catálogos (`'HEIF'` em `RAWD` e `CELM` com compressão hevc): no APK, decodificadas pelo
+  `BitmapFactory` do Android (`SwiftUIView.decodeHeif`); na CLI falham pelo nome ao desenhar, como a página sem decodificador
+  HEVC. LabHeifImages abre no APK com as quatro imagens.
+- **Tela redimensionada** (evento 13 do lab): o APK manda o novo tamanho e a área segura quando a view muda de tamanho
+  depois da partida (rotação); `uikit_host_screen` responde também a orientação (0: o UIKit tira do tamanho). Ainda não
+  conferido na tela.
+- **Seleção de rendição**: a lista "MultiSized Image" de um conjunto de ícones não concorre com as imagens; os layouts de
+  ícone do Icon Composer (1019 a 1021) têm nome.
+- **Aliases de overlay** (`dyld.js` `ALIASES` do lab): um app que linka `/usr/lib/swift/libswiftX.dylib` sem arquivo liga
+  em `X.framework` (CoreGraphics também em libswiftCoreFoundation; os `libswift_DarwinFoundationN` e overlays divididos em
+  libswiftDarwin). Fez o LabPerfShape voltar a abrir.
+
+Os 32 exemplos do lab (`tools/swiftui-examples.sh` com oráculos gerados do lab atual, no emulador): todos rodam; 24 primeiros
+frames idênticos (com o sysroot anterior eram 14 e o LabCustomFonts não abria); os outros diferem só em `version`/
+`nextUpdate` (relógio), nas métricas falsas de fonte da CLI (LabCustomFonts) ou no `transform` do LabGesturesAnimation,
+que já diferia antes.
+
 ## Regras (herdadas do ios-browser-lab)
 
 - O binário do app roda como está: nunca patchado, nunca caso especial por app; nada específico de app no repositório.

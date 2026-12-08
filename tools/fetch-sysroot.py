@@ -15,7 +15,7 @@ and the site's third-party notices (THIRD_PARTY.md, licenses.html) into <out>/.n
 import concurrent.futures, gzip, hashlib, json, os, sys, urllib.request
 
 SITE = 'madmax-dev-br/ios-browser-lab-site'
-COMMIT = '819aefb07c88b66681e8a8ed4bd3254916131d6a'   # pinned; change it to take a newer lab build
+COMMIT = 'd3ac9933b54fcd9c988a2b081a2a3ed9d4855c4b'   # pinned; change it to take a newer lab build
 RAW = f'https://raw.githubusercontent.com/{SITE}/{COMMIT}/engines/binary/runtime'
 
 

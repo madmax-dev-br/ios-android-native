@@ -40,7 +40,11 @@ int session_run(const uint8_t *bytes, size_t len, const char *name, const char *
     if (im->tsd_sites < 0) console_printf(", %d TSD reads in app code (left as is: they read 0 on Linux)", -im->tsd_sites);
     console_printf("\n");
     for (int d = 0; d < im->ndeps; d++)
-      if (im->deps[d].missing && !im->deps[d].weak) console_printf("[runtime]     links %s: not in this runtime (its symbols fail by name if used)\n", im->deps[d].name);
+      if (im->deps[d].missing && !im->deps[d].weak) {
+        if (im->deps[d].alias[0]) console_printf("[runtime]     links %s: answered by %s%s%s (an overlay stub; what they lack fails by name if used)\n", im->deps[d].name,
+                                                 im->deps[d].alias[0]->short_name, im->deps[d].alias[1] ? " and " : "", im->deps[d].alias[1] ? im->deps[d].alias[1]->short_name : "");
+        else console_printf("[runtime]     links %s: not in this runtime (its symbols fail by name if used)\n", im->deps[d].name);
+      }
   }
   int nm = macho_unresolved_count();
   if (nm) {

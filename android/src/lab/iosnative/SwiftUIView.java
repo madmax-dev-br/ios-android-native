@@ -3,6 +3,7 @@ package lab.iosnative;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.BlendMode;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -159,6 +160,14 @@ public final class SwiftUIView extends View {
             if (active == null || active.getWidth() == 0) throw new IllegalStateException("the SwiftUI view was never laid out");
             v = active;
         }
+        screenOf(v, out);
+        synchronized (lock) { surfaceRead = true; }
+    }
+
+    private static boolean surfaceRead;   // guarded by lock: the app has read the screen, so a resize is an event to it
+
+    /** The view's screen as surface() answers it: width, height (points), scale, scheme, safe area top, leading, bottom, trailing. */
+    private static void screenOf(SwiftUIView v, double[] out) {
         float d = v.getResources().getDisplayMetrics().density;
         out[0] = v.getWidth() / d; out[1] = v.getHeight() / d; out[2] = d;
         out[3] = v.dark() ? 1 : 0;
@@ -171,6 +180,32 @@ public final class SwiftUIView extends View {
             }
             out[4] = top / d; out[5] = left / d; out[6] = bottom / d; out[7] = right / d;
         }
+    }
+
+    /** The screen resized while the app runs (a rotation: the activity handles orientation changes itself): event 13, the
+     *  screen's size, scale and safe area (and orientation 0: UIKit takes it from the size), as the lab's hosts hand it over. */
+    @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        boolean read; synchronized (lock) { read = surfaceRead && active == this; }
+        if (!read || oldw == 0 || w == 0 || (w == oldw && h == oldh)) return;
+        double[] s = new double[8]; screenOf(this, s);
+        nativeEvent(13, new double[] { s[0], s[1], s[2], s[4], s[5], s[6], s[7], 0 });
+    }
+
+    /** A HEIF (HEVC-coded) image of an asset catalog, decoded by the platform (BitmapFactory: HEIF since Android 9): width and
+     *  height (big-endian ints) then straight RGBA8 rows in sRGB; null when the platform cannot decode it. */
+    static byte[] decodeHeif(byte[] file) {
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inPreferredConfig = Bitmap.Config.ARGB_8888; o.inPremultiplied = false;
+        o.inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB);
+        Bitmap b = BitmapFactory.decodeByteArray(file, 0, file.length, o);
+        if (b == null) return null;
+        if (b.getConfig() != Bitmap.Config.ARGB_8888) { Bitmap c = b.copy(Bitmap.Config.ARGB_8888, false); b.recycle(); if (c == null) return null; b = c; }
+        java.nio.ByteBuffer buf = java.nio.ByteBuffer.allocate(8 + b.getWidth() * b.getHeight() * 4);
+        buf.putInt(b.getWidth()).putInt(b.getHeight());
+        b.copyPixelsToBuffer(buf);   // ARGB_8888 is laid out R, G, B, A in memory; not premultiplied, as decoded
+        b.recycle();
+        return buf.array();
     }
 
     boolean dark() { return (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES; }

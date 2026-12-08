@@ -281,7 +281,9 @@ static void report_once(const char *fmt, ...) {
   pthread_mutex_unlock(&m);
   console_printf("%s\n", buf);
 }
-static int u_screen(double *out) { return h_surface(out); }
+// width, height, scale, dark, safe area top, left, bottom, right, then the interface orientation (UIInterfaceOrientation; 0:
+// UIKit takes it from the size, portrait when taller than wide), as the lab's uikit-host.mjs answers it
+static int u_screen(double *out) { int r = h_surface(out); out[8] = 0; return r; }
 static int u_event(const char *k, long kl, const char *d, long dl) {   // UIKit's reports (pasteboard, haptics, unsupported APIs...)
   report_once("[uikit] %.*s %.*s", (int)kl, k, (int)(dl > 300 ? 300 : dl), d);
   return 0;
@@ -392,6 +394,17 @@ static int u_launch_screen(const char *json, long len) {
   console_printf("[runtime] uikit launch screen: %ld bytes of ops\n", len);
   return 0;
 }
+// A custom symbol of a catalog (an Xcode .symbolset): uikit_host_symbol_glyph(path, len, name, len, weight, size, out, cap)
+// answers the number of values of its glyph (car_symbol_glyph) and writes up to cap of them at out; 0 when the catalog has
+// no symbol of that name, -1 when it has one this cannot read (reported by name). A path of length 0 is the main bundle's.
+static long u_symbol_glyph(const char *path, long pl, const char *name, long nl, long weight, long size, double *out, long cap) {
+  pthread_mutex_lock(&car_lock);
+  car *c = pl == 0 ? main_catalog() : car_at(path, pl); char why[400]; long n = 0;
+  if (c) n = car_symbol_glyph(c, name, (size_t)nl, (int)weight, (int)size, out, out ? cap : 0, why, sizeof why);
+  pthread_mutex_unlock(&car_lock);
+  if (n < 0) report_once("[uikit] unsupported custom symbol image: %s", why);
+  return n;
+}
 static int u_present_binary(const void *b, long n, double t) { (void)b; (void)n; (void)t; guest_fail("uikit_host_present_binary: this embedder reads JSON frames (uikit_host_frame_formats answered 0)"); }
 
 #define U(n, f) { "_uikit_host_" n, (void *)f }
@@ -401,7 +414,7 @@ const host_sym uikit_table[] = {
   U("present", h_present), U("launch_screen", u_launch_screen), U("text_input_focus", h_text_input_focus),
   U("text_input_blur", h_text_input_blur), U("text_input_copy", h_text_input_copy), U("webview", u_webview), U("share", u_share),
   U("bitmap", u_bitmap), U("bitmap_release", u_bitmap_release), U("car_open", u_car_open), U("car_image", u_car_image),
-  U("car_color", u_car_color), U("car_data", u_car_data), U("image_why", u_image_why), U("font", u_font),
+  U("car_color", u_car_color), U("car_data", u_car_data), U("symbol_glyph", u_symbol_glyph), U("image_why", u_image_why), U("font", u_font),
   U("frame_formats", h_frame_formats), U("present_binary", u_present_binary), U("launch_url", u_launch_url),
   { NULL, NULL }
 };

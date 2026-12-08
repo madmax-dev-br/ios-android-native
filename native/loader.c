@@ -163,6 +163,7 @@ static void *lookup_in_dep(macho_image *img, int ordinal, const char *name, int 
   if (d->is_host) return libsystem_lookup(name);
   if (d->img) { void *r = trie_lookup(d->img, name, depth); if (r) return r;
     for (int i = 0; i < d->img->ndeps; i++) if (d->img->deps[i].reexport && (r = lookup_in_dep(d->img, i + 1, name, depth + 1))) return r; }
+  for (int k = 0; k < 2 && d->alias[k]; k++) { void *r = macho_lookup_export(d->alias[k], name); if (r) return r; }   // an overlay stub (overlay_alias)
   return NULL;
 }
 
@@ -619,6 +620,31 @@ static macho_image *load_image(uint8_t *file, size_t len, const char *path, int 
 }
 
 // The second half of loading: dependencies, fixups, initializers, TLV, TSD sites, protections.
+// Install names the sysroot answers with other images, as the lab's loader does (macho/macho/dyld.js ALIASES, overlayAlias):
+// an app that links one of these binds its symbols, two-level, in the listed images in order; a symbol none of them exports
+// stays unresolved by name under the name the app linked. Used only when the name itself is not a file of the sysroot.
+//   - libswift_DarwinFoundation1/2/3 and the split platform overlays (libswift_errno, _math, _stdio, _time, sys_time,
+//     _signal, unistd): their names are module Darwin's, which the lab's single libswiftDarwin holds;
+//   - libswiftCoreGraphics: a re-export stub of CoreGraphics.framework whose CGFloat names moved to libswiftCoreFoundation
+//     (deployment target 16.0), so both are searched;
+//   - any other /usr/lib/swift/libswiftM.dylib: the thin re-export stub of M.framework, when the sysroot has it.
+static void overlay_alias(macho_dep *d, macho_image *img) {
+  static const char *SW = "/usr/lib/swift/libswift";
+  const char *n = d->name; size_t sl = strlen(SW), nl = strlen(n);
+  if (strncmp(n, SW, sl) || nl < sl + 7 || strcmp(n + nl - 6, ".dylib")) return;
+  char m[128]; size_t ml = nl - sl - 6; if (!ml || ml >= sizeof m) return;
+  memcpy(m, n + sl, ml); m[ml] = 0;
+  static const char *darwin[] = { "_DarwinFoundation1", "_DarwinFoundation2", "_DarwinFoundation3", "_errno", "_math", "_stdio", "_time", "sys_time", "_signal", "unistd", NULL };
+  char t[2][256] = { "", "" }; char e[256];
+  for (int i = 0; darwin[i]; i++) if (!strcmp(m, darwin[i])) snprintf(t[0], sizeof t[0], "/usr/lib/swift/libswiftDarwin.dylib");
+  if (!t[0][0]) {
+    if (!((m[0] >= 'A' && m[0] <= 'Z') || (m[0] >= 'a' && m[0] <= 'z'))) return;
+    snprintf(t[0], sizeof t[0], "/System/Library/Frameworks/%s.framework/%s", m, m);
+    if (!strcmp(m, "CoreGraphics")) snprintf(t[1], sizeof t[1], "/usr/lib/swift/libswiftCoreFoundation.dylib");
+  }
+  for (int i = 0, k = 0; i < 2; i++) if (t[i][0] && (d->alias[k] = macho_load_path(t[i], img, e, sizeof e))) k++;
+}
+
 static int finish_image(macho_image *img, load_state *st, char *err, size_t errlen) {
   struct linkedit_data_command *chained = st->chained; struct dyld_info_command *dinfo = st->dinfo;
   size_t island_bytes = st->island_bytes, image_span = st->image_span; int sites = st->sites;
@@ -634,6 +660,7 @@ static int finish_image(macho_image *img, load_state *st, char *err, size_t errl
     if (!d->img) {
       if (is_libsystem_member(d->name)) { d->is_host = 1; continue; }   // a libSystem member the root lacks: the host answers
       d->missing = 1;
+      overlay_alias(d, img);
       if (!d->weak && g_verbose) console_printf("[runtime] %s: %s (its symbols fail by name if used)\n", img->short_name, e2);
     } else if (is_libsystem_member(d->name)) d->img->is_libsystem_member = 1;
   }
@@ -675,6 +702,21 @@ static int finish_image(macho_image *img, load_state *st, char *err, size_t errl
     int prot = sg->initprot & 7;
     if (prot & PROT_EXEC) __builtin___clear_cache((char *)sg->mem, (char *)sg->mem + sg->vmsize);
     if (mprotect((void *)a, l, prot) != 0) { fail(err, errlen, "%s: mprotect(%s, %d) failed: %s", path, sg->name, prot, strerror(errno)); return 0; }
+  }
+  // The lab's libobjc sorts the relative method lists of system images (/usr/lib, /System/Library) in place the first time
+  // it prepares them, as the dyld shared cache builder sorts them on a device (the lab's objc4 patch
+  // 0003-lab-system-method-lists): a sysroot image's __TEXT,__objc_methlist pages stay writable, and executable too where
+  // a page also holds code (the section can start on the page __stubs ends on).
+  if (img->is_runtime) for (int i = 0; i < img->nsects; i++) {
+    macho_section *s = &img->sects[i];
+    if (strcmp(s->seg, "__TEXT") || strcmp(s->name, "__objc_methlist") || !s->size) continue;
+    uintptr_t a = (uintptr_t)s->addr & ~(uintptr_t)(pg - 1), e = ((uintptr_t)s->addr + s->size + pg - 1) & ~(uintptr_t)(pg - 1);
+    int prot = PROT_READ | PROT_WRITE;
+    for (int j = 0; j < img->nsects; j++) {
+      macho_section *c = &img->sects[j];
+      if ((c->flags & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) && (uintptr_t)c->addr < e && (uintptr_t)c->addr + c->size > a) prot |= PROT_EXEC;
+    }
+    if (mprotect((void *)a, e - a, prot) != 0) { fail(err, errlen, "%s: mprotect(__objc_methlist, %d) failed: %s", path, prot, strerror(errno)); return 0; }
   }
   if (island_bytes) {
     uint8_t *isl = img->base + image_span; size_t il = img->size - image_span;

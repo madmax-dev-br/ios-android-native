@@ -52,6 +52,7 @@ typedef struct macho_dep {
   char name[256];
   struct macho_image *img;   // NULL: host libSystem (is_host) or not found (missing)
   int is_host, weak, upward, reexport, missing;
+  struct macho_image *alias[2];   // a missing overlay stub's install name answered by these images (overlay_alias)
 } macho_dep;
 
 typedef struct macho_image {

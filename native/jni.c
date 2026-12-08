@@ -56,11 +56,12 @@ JNIEXPORT jint JNICALL Java_lab_iosnative_MainActivity_nativeSymbolCount(JNIEnv 
 // ---------------- the SwiftUI embedder (native/swiftui_host.h) over lab.iosnative.SwiftUIView ----------------
 // The guest's main thread calls these; it is attached to the VM on first use and detached when it exits.
 #include "swiftui_host.h"
+#include "car.h"
 #include <pthread.h>
 
 static JavaVM *g_vm;
 static jclass g_sv;   // lab.iosnative.SwiftUIView (global ref)
-static jmethodID m_measure, m_metrics, m_surface, m_present, m_open_url, m_bitmap, m_bitmap_release, m_text_focus, m_text_blur;
+static jmethodID m_measure, m_metrics, m_surface, m_present, m_open_url, m_bitmap, m_bitmap_release, m_text_focus, m_text_blur, m_heif;
 static pthread_key_t g_attach_key;
 
 static void detach(void *p) { (void)p; if (g_vm) (*g_vm)->DetachCurrentThread(g_vm); }
@@ -83,7 +84,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *reserved) {
   m_bitmap_release = (*env)->GetStaticMethodID(env, c, "bitmapRelease", "([B)V");
   m_text_focus = (*env)->GetStaticMethodID(env, c, "textFocus", "(IDDDDI[B)V");
   m_text_blur = (*env)->GetStaticMethodID(env, c, "textBlur", "(I)V");
-  if (!m_text_focus || !m_text_blur || !m_bitmap || !m_bitmap_release || !m_measure || !m_metrics || !m_surface || !m_present || !m_open_url) return JNI_ERR;
+  m_heif = (*env)->GetStaticMethodID(env, c, "decodeHeif", "([B)[B");
+  if (!m_heif || !m_text_focus || !m_text_blur || !m_bitmap || !m_bitmap_release || !m_measure || !m_metrics || !m_surface || !m_present || !m_open_url) return JNI_ERR;
   return JNI_VERSION_1_6;
 }
 
@@ -176,8 +178,27 @@ static void j_bitmap_release(const char *id, size_t il) {
   check(env, "bitmap_release");
   (*env)->DeleteLocalRef(env, a);
 }
+// HEIF images of asset catalogs (car.c): the platform's decoder (SwiftUIView.decodeHeif)
+static uint8_t *j_heif(const uint8_t *file, size_t len, int *w, int *h, char *why, size_t whylen) {
+  JNIEnv *env = jenv();
+  jbyteArray a = bytes(env, (const char *)file, len);
+  jbyteArray r = (*env)->CallStaticObjectMethod(env, g_sv, m_heif, a);
+  (*env)->DeleteLocalRef(env, a);
+  if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); snprintf(why, whylen, "the platform's decoder (BitmapFactory) threw"); return NULL; }
+  if (!r) { snprintf(why, whylen, "the platform's decoder (BitmapFactory) could not decode it"); return NULL; }
+  jsize n = (*env)->GetArrayLength(env, r); uint8_t hd[8];
+  if (n < 8) { (*env)->DeleteLocalRef(env, r); snprintf(why, whylen, "the platform's decoder answered %d bytes", (int)n); return NULL; }
+  (*env)->GetByteArrayRegion(env, r, 0, 8, (jbyte *)hd);
+  *w = hd[0] << 24 | hd[1] << 16 | hd[2] << 8 | hd[3]; *h = hd[4] << 24 | hd[5] << 16 | hd[6] << 8 | hd[7];
+  size_t px = (size_t)*w * (size_t)*h * 4;
+  if ((size_t)n != 8 + px) { (*env)->DeleteLocalRef(env, r); snprintf(why, whylen, "the platform's decoder answered %d bytes for %dx%d", (int)n, *w, *h); return NULL; }
+  uint8_t *o = malloc(px ? px : 1);
+  (*env)->GetByteArrayRegion(env, r, 8, (jsize)px, (jbyte *)o);
+  (*env)->DeleteLocalRef(env, r);
+  return o;
+}
 static const swiftui_embedder jni_embedder = { j_measure, j_metrics, j_surface, j_present, j_open_url, j_text_focus, j_text_blur, j_bitmap, j_bitmap_release };
-void jni_use_swiftui_embedder(void) { swiftui_set_embedder(&jni_embedder); }
+void jni_use_swiftui_embedder(void) { swiftui_set_embedder(&jni_embedder); car_set_heif_decoder(j_heif); }
 
 // from the UI thread: touches (kind 1, time in uptimeMillis, which is CLOCK_MONOTONIC) and the others as they are
 JNIEXPORT void JNICALL Java_lab_iosnative_SwiftUIView_nativeEvent(JNIEnv *env, jclass cls, jint kind, jdoubleArray jv) {

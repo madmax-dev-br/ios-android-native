@@ -128,7 +128,7 @@ static void bom_tree(bom *b, const char *name, tree_fn fn, void *ctx) {
 
 // ---------------- the catalog (car.mjs)
 enum { A_IDENTIFIER = 17, A_SCALE = 12, A_IDIOM = 15, A_APPEARANCE = 7, A_LOCALIZATION = 13, A_GAMUT = 24, A_SCH = 20, A_SCV = 21,
-       A_MEMORY = 22, A_GRAPHICS = 23, A_DEPLOYMENT = 25, NATTR = 32 };
+       A_MEMORY = 22, A_GRAPHICS = 23, A_DEPLOYMENT = 25, A_GLYPH_WEIGHT = 26, A_GLYPH_SIZE = 27, NATTR = 32 };
 enum { T_IMAGE, T_COLOR, T_DATA, T_VECTOR, T_VGLYPH, T_MULTISIZE, T_PACKED, T_OTHER };
 static const char *COMPRESSION[] = { "uncompressed", "rle", "zip", "lzvn", "lzfse", "jpeg-lzfse", "blurred", "astc", "palette-img", "hevc", "deepmap-lzfse", "deepmap2" };
 static const char *layout_name(int l, char *tmp, size_t n) {
@@ -139,7 +139,9 @@ static const char *layout_name(int l, char *tmp, size_t n) {
     {30,"nine-part-tile"},{31,"nine-part-scale"},{32,"nine-part-horizontal-uniform"},{33,"nine-part-vertical-uniform"},
     {34,"nine-part-edges-only"},{40,"six-part"},{50,"animation-filmstrip"},{1000,"data"},{1001,"external-link"},{1002,"layer-stack"},
     {1003,"internal-link"},{1004,"packed-image"},{1005,"name-list"},{1007,"texture"},{1008,"texture-image"},{1009,"color"},
-    {1010,"multisize-image"},{1011,"layer-reference"},{1012,"content-rendition"},{1013,"recognition-object"},{1017,"vector-glyph"} };
+    {1010,"multisize-image"},{1011,"layer-reference"},{1012,"content-rendition"},{1013,"recognition-object"},{1017,"vector-glyph"},
+    // an Icon Composer icon (Xcode 27.2): named after assetutil's AssetType of the same renditions; their contents are not read
+    {1019,"icon-image-stack"},{1020,"icon-group"},{1021,"named-gradient"} };
   for (size_t i = 0; i < sizeof L / sizeof *L; i++) if (L[i].v == l) return L[i].n;
   snprintf(tmp, n, "layout-%d", l); return tmp;
 }
@@ -152,7 +154,8 @@ typedef struct {
   uint32_t flags, width, height, colorspace; uint16_t layout; char pixfmt[5], name[129]; int pflen; span payload;
   int nslices; rect slices[9]; int has_metrics; uint32_t metrics_w, metrics_h; uint32_t bytes_per_row; char uti[128];
   int has_link; rect link_rect; uint16_t link_layout; uint16_t link_key[NATTR]; uint32_t link_has;
-  int compression;                         // CELM code, -1 none, 100 jpeg, 101 heif
+  int compression;                         // CELM code (9: hevc), -1 none, 100 jpeg, 101 heif
+  span glyph_metrics;                      // a vector glyph's metrics record (TLV 1018), empty when none
   uint32_t width_r, height_r;              // the image's size (metrics for encoded ones)
   int template_intent;                     // 1 template, 2 original, 0 automatic
   int color_space, ncomps; double comps[8];   // color
@@ -206,6 +209,7 @@ static void parse_csi(rend *r, span b) {
     else if (t == 0x3ed) { uint32_t n = le32(d, 0); cstr(sub(d, 8, n), r->uti, sizeof r->uti); }
     else if (t == 0x3ef) r->bytes_per_row = le32(d, 0);
     else if (t == 0x3f2) parse_link(r, d);
+    else if (t == 1018) r->glyph_metrics = d;
     p += 8 + l;
   }
   r->payload = end <= b.n ? (span){ b.p + end, b.n - end } : (span){ b.p + b.n, 0 };
@@ -313,6 +317,9 @@ static int select_rendition(car *c, const char *name, size_t nl, int scale, int 
   { int m = 0; for (int i = 0; i < nc; i++) if (c->r[cand[i]].type != T_VECTOR && c->r[cand[i]].type != T_VGLYPH) cand[m++] = cand[i]; if (m) nc = m; else {
       // all vector: keep them (cand untouched)
     } }
+  // an app icon set's "MultiSized Image" (layout 1010) only lists the sizes of its member images: those images are the
+  // answer (a single-size 1024 icon has both at scale 1, where the list would otherwise tie with the image)
+  { int m = 0; for (int i = 0; i < nc; i++) if (c->r[cand[i]].type != T_MULTISIZE) cand[m++] = cand[i]; if (m) nc = m; }
   { int m = 0; for (int i = 0; i < nc; i++) if (K(&c->r[cand[i]], A_IDIOM) == 1) m++;
     int want = m ? 1 : 0, k = 0; for (int i = 0; i < nc; i++) if (K(&c->r[cand[i]], A_IDIOM) == want) cand[k++] = cand[i]; nc = k; }
   if (!nc) goto out;
@@ -611,6 +618,22 @@ static rend *link_target(car *c, rend *from) {
   return best;
 }
 
+// The HEIF file of a HEVC-coded rendition: the 'RAWD' data as it is ('HEIF' pixel format), or the file inside a 'CELM'
+// payload of compression 9, which is `u32 1, u32 length` then the file (the lab's assetscar/FORMAT.md section 10)
+static uint8_t *raw_data(rend *r, size_t *n);
+static uint8_t *heif_file(rend *r, size_t *n) {
+  if (r->compression == 101) return raw_data(r, n);
+  span p = r->payload;
+  if (!tag_is(p, 0, "MLEC")) fail("rendition \"%s\": missing \"CELM\" header", r->name);
+  span d = sub(p, 16, le32(p, 12));
+  if (d.n < 8 || le32(d, 0) != 1) fail("rendition \"%s\": hevc payload starts with %u, not 1", r->name, d.n >= 4 ? le32(d, 0) : 0);
+  uint32_t len = le32(d, 4);
+  if (8 + (size_t)len > d.n) fail("rendition \"%s\": hevc payload of %u bytes in %zu", r->name, len, d.n - 8);
+  uint8_t *o = malloc(len + 1); memcpy(o, d.p + 8, len); *n = len; return o;
+}
+static car_heif_decoder heif_decoder;
+void car_set_heif_decoder(car_heif_decoder d) { heif_decoder = d; }
+
 static void decode_image(car *c, rend *r) {
   if (r->rgba) return;
   if (r->derr) fail("%s", r->derr);
@@ -627,7 +650,19 @@ static void decode_image(car *c, rend *r) {
     for (uint32_t row = 0; row < L.h; row++) memcpy(o + (size_t)row * L.w * 4, a->rgba + (((size_t)top + row) * a->dw + L.x) * 4, (size_t)L.w * 4);
     r->rgba = o; r->dw = (int)L.w; r->dh = (int)L.h;
   } else if (r->type == T_IMAGE || r->type == T_PACKED) {
-    if (r->compression == 100 || r->compression == 101) fail("undecodable: %s (encoded image data, see rawData())", r->compression == 100 ? "jpeg" : "heif");
+    if (r->compression == 100) fail("undecodable: jpeg (encoded image data, see rawData())");
+    if (r->compression == 101 || r->compression == 9) {   // a HEVC-coded HEIF image: the embedder's decoder (car_set_heif_decoder)
+      if (!heif_decoder) fail("undecodable: heif (HEVC-coded HEIF image: this embedder offers no HEIF decoder)");
+      size_t fl; uint8_t *file = heif_file(r, &fl); int w = 0, h = 0; char why[300] = "";
+      uint8_t *st = heif_decoder(file, fl, &w, &h, why, sizeof why);
+      free(file);
+      if (!st) fail("the HEIF image could not be decoded: %s", why[0] ? why : "the decoder answered nothing");
+      uint32_t ew = r->width ? r->width : r->width_r, eh = r->width ? r->height : r->height_r;   // a 'RAWD' HEIF rendition's size is its metrics'
+      if ((uint32_t)w != ew || (uint32_t)h != eh) { free(st); fail("HEIF rendition \"%s\" decoded to %dx%d, its header says %ux%u", r->name, w, h, ew, eh); }
+      size_t n = (size_t)w * h * 4;   // straight -> premultiplied, rounded as the lab's provideDecoded
+      for (size_t i = 0; i < n; i += 4) { unsigned a = st[i + 3]; if (a != 255) for (int k = 0; k < 3; k++) st[i + k] = (uint8_t)lround(st[i + k] * a / 255.0); }
+      r->rgba = st; r->dw = w; r->dh = h; T = prev; return;
+    }
     span p = r->payload; uint32_t W = r->width, H = r->height; int bpp = bpp_of(r->pixfmt); if (!bpp) bpp = 4;
     if (!tag_is(p, 0, "MLEC")) fail("bitmap: missing \"CELM\" header");
     int comp = (int)le32(p, 8);
@@ -820,6 +855,219 @@ size_t car_why(car *c, const char *name, size_t nl, double scale, int dark, char
   decode_image(c, r);
   T = prev;
   return 0;
+}
+
+// ---------------- custom symbols (the lab's uikit/host-additions/symbol-glyph.mjs) ----------------
+// A .symbolset compiled by actool into a vector-glyph rendition (layout 1017): its raw data is a compiled SVG (the glyph's
+// paths, a group transform mapping them into a viewBox that is the glyph's bounds at the reference point size); its
+// metrics record (TLV 1018) gives the reference point size, baseline, cap height and the padding UIKit adds. The values:
+// [weight, size used, reference point size, baseline offset, cap height, unknown (0), padding left, top, right, bottom,
+//  viewBox width, height, path count, then per path: rule (0 nonzero, 1 even-odd), value count, the commands
+//  (0 x y move, 1 x y line, 3 c1x c1y c2x c2y x y cubic, 4 close)]
+typedef struct { double *v; size_t n, cap; } dvec;
+static void dpush(dvec *d, double x) { if (d->n == d->cap) { d->cap = d->cap ? d->cap * 2 : 256; d->v = realloc(d->v, d->cap * sizeof *d->v); } d->v[d->n++] = x; }
+static void mmul(const double a[6], const double b[6], double o[6]) {
+  double r[6] = { a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1], a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+                  a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5] };
+  memcpy(o, r, sizeof r);
+}
+// an attribute of a tag (the text between "<name" and ">"), as a NUL-terminated copy in out; 0 when absent
+static int svg_attr(const char *tag, size_t tl, const char *a, char *out, size_t cap) {
+  size_t al = strlen(a);
+  for (size_t i = 0; i + al + 2 <= tl; i++) {
+    if (i && ((tag[i - 1] >= 'a' && tag[i - 1] <= 'z') || (tag[i - 1] >= 'A' && tag[i - 1] <= 'Z') || (tag[i - 1] >= '0' && tag[i - 1] <= '9') || tag[i - 1] == '_' || tag[i - 1] == '-')) continue;
+    if (strncmp(tag + i, a, al) || tag[i + al] != '=' || tag[i + al + 1] != '"') continue;
+    const char *v = tag + i + al + 2, *e = memchr(v, '"', tl - (size_t)(v - tag)); if (!e) return 0;
+    size_t n = (size_t)(e - v); if (n >= cap) n = cap - 1; memcpy(out, v, n); out[n] = 0; return 1;
+  }
+  return 0;
+}
+static int nums(const char *s, double *v, int max) {   // numbers separated by spaces or commas
+  int n = 0; char *e;
+  while (*s && n < max) { while (*s == ' ' || *s == ',' || *s == '\t' || *s == '\n' || *s == '\r') s++; if (!*s) break; double x = strtod(s, &e); if (e == s) break; v[n++] = x; s = e; }
+  return n;
+}
+static void svg_transform(const char *t, double m[6]) {
+  static const double I[6] = { 1, 0, 0, 1, 0, 0 }; memcpy(m, I, sizeof I);
+  while (t && *t) {
+    while (*t == ' ' || *t == ',') t++;
+    if (!*t) break;
+    const char *open = strchr(t, '('), *close = open ? strchr(open, ')') : NULL;
+    if (!open || !close) fail("transform \"%s\"", t);
+    char fn[16]; size_t fl = (size_t)(open - t); while (fl && t[fl - 1] == ' ') fl--; if (fl >= sizeof fn) fl = sizeof fn - 1; memcpy(fn, t, fl); fn[fl] = 0;
+    char args[200]; size_t n = (size_t)(close - open - 1); if (n >= sizeof args) n = sizeof args - 1; memcpy(args, open + 1, n); args[n] = 0;
+    double v[6] = { 0 }; int k = nums(args, v, 6), has1 = k > 1;
+    if (!strcmp(fn, "matrix")) mmul(m, v, m);
+    else if (!strcmp(fn, "translate")) { double x[6] = { 1, 0, 0, 1, v[0], has1 ? v[1] : 0 }; mmul(m, x, m); }
+    else if (!strcmp(fn, "scale")) { double x[6] = { v[0], 0, 0, has1 ? v[1] : v[0], 0, 0 }; mmul(m, x, m); }
+    else if (!strcmp(fn, "rotate")) {
+      double a = v[0] * M_PI / 180, c = cos(a), sn = sin(a), cx = has1 ? v[1] : 0, cy = k > 2 ? v[2] : 0;
+      double t1[6] = { 1, 0, 0, 1, cx, cy }, r[6] = { c, sn, -sn, c, 0, 0 }, t2[6] = { 1, 0, 0, 1, -cx, -cy };
+      mmul(m, t1, m); mmul(m, r, m); mmul(m, t2, m);
+    } else fail("transform %s", fn);
+    t = close + 1;
+  }
+}
+// path data tokens, as the lab's regex /[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?/g finds them
+typedef struct { char s[40]; int cmd; } tok;
+static int tokenize(const char *d, tok **out) {
+  int n = 0, cap = 0; tok *t = NULL;
+  #define DIG(c) ((c) >= '0' && (c) <= '9')
+  for (const char *p = d; *p;) {
+    const char *b = p, *q = p; int ok = 0, cmd = 0;
+    if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z')) { q = p + 1; ok = cmd = 1; }
+    else {
+      if (*q == '+' || *q == '-') q++;
+      const char *r = q; while (DIG(*r)) r++;
+      if (*r == '.' && DIG(r[1])) { r++; while (DIG(*r)) r++; ok = 1; }
+      else if (r > q) { if (*r == '.') r++; ok = 1; }
+      if (ok) { q = r; if (*q == 'e' || *q == 'E') { const char *x = q + 1; if (*x == '+' || *x == '-') x++; if (DIG(*x)) { while (DIG(*x)) x++; q = x; } } }
+    }
+    if (!ok) { p++; continue; }
+    if (n == cap) { cap = cap ? cap * 2 : 128; t = realloc(t, (size_t)cap * sizeof *t); }
+    size_t l = (size_t)(q - b); if (l >= sizeof t[n].s) l = sizeof t[n].s - 1;
+    memcpy(t[n].s, b, l); t[n].s[l] = 0; t[n].cmd = cmd; n++; p = q;
+  }
+  #undef DIG
+  *out = t; return n;
+}
+typedef struct { tok *t; int n, i; char cmd; const double *m; double vx, vy; dvec *o; double x, y, sx, sy, cx, cy, qx, qy; } pathst;
+static double pnum(pathst *s) { if (s->i >= s->n || s->t[s->i].cmd) fail("path data ends early at \"%c\"", s->cmd); return strtod(s->t[s->i++].s, NULL); }
+static double pflag(pathst *s) {   // arc flags may be written without separators ("a7 7 0 0110 0")
+  if (s->i >= s->n) fail("path data ends early in an arc");
+  char *t = s->t[s->i].s;
+  if (strlen(t) > 1 && (t[0] == '0' || t[0] == '1')) { double v = t[0] - '0'; memmove(t, t + 1, strlen(t)); return v; }
+  s->i++; return strtod(t, NULL);
+}
+static void ppt(pathst *s, double x, double y) { const double *m = s->m; dpush(s->o, m[0] * x + m[2] * y + m[4] - s->vx); dpush(s->o, m[1] * x + m[3] * y + m[5] - s->vy); }
+static void pcubic(pathst *s, double x1, double y1, double x2, double y2, double nx, double ny) {
+  dpush(s->o, 3); ppt(s, x1, y1); ppt(s, x2, y2); ppt(s, nx, ny); s->cx = x2; s->cy = y2; s->x = nx; s->y = ny;
+}
+// an elliptical arc (SVG endpoint parameterization, SVG 1.1 appendix F.6) as cubic Béziers of at most a quarter turn each
+static void parc(pathst *s, double x1, double y1, double rx, double ry, double rotd, double large, double sweep, double x2, double y2) {
+  if (x1 == x2 && y1 == y2) return;
+  rx = fabs(rx); ry = fabs(ry);
+  if (!rx || !ry) { pcubic(s, x1, y1, x2, y2, x2, y2); return; }
+  double phi = rotd * M_PI / 180, co = cos(phi), si = sin(phi);
+  double dx = (x1 - x2) / 2, dy = (y1 - y2) / 2, xp = co * dx + si * dy, yp = -si * dx + co * dy;
+  double lam = xp * xp / (rx * rx) + yp * yp / (ry * ry);
+  if (lam > 1) { rx *= sqrt(lam); ry *= sqrt(lam); }
+  double num = rx * rx * ry * ry - rx * rx * yp * yp - ry * ry * xp * xp, den = rx * rx * yp * yp + ry * ry * xp * xp;
+  double k = (large == sweep ? -1 : 1) * sqrt(fmax(0, num / den));
+  double cxp = k * rx * yp / ry, cyp = -k * ry * xp / rx;
+  double cx = co * cxp - si * cyp + (x1 + x2) / 2, cy = si * cxp + co * cyp + (y1 + y2) / 2;
+  #define ANG(ux, uy, vx, vy) atan2((ux) * (vy) - (uy) * (vx), (ux) * (vx) + (uy) * (vy))
+  double t1 = ANG(1, 0, (xp - cxp) / rx, (yp - cyp) / ry);
+  double dt = ANG((xp - cxp) / rx, (yp - cyp) / ry, (-xp - cxp) / rx, (-yp - cyp) / ry);
+  #undef ANG
+  if (!sweep && dt > 0) dt -= 2 * M_PI; else if (sweep && dt < 0) dt += 2 * M_PI;
+  int n = (int)fmax(1, ceil(fabs(dt) / (M_PI / 2) - 1e-9)); double step = dt / n, kk = 4.0 / 3 * tan(step / 4), t = t1;
+  for (int j = 0; j < n; j++, t += step) {
+    double ax = cx + rx * cos(t) * co - ry * sin(t) * si, ay = cy + rx * cos(t) * si + ry * sin(t) * co;
+    double t2 = t + step, bx = j == n - 1 ? x2 : cx + rx * cos(t2) * co - ry * sin(t2) * si, by = j == n - 1 ? y2 : cy + rx * cos(t2) * si + ry * sin(t2) * co;
+    double dax = -rx * sin(t) * co - ry * cos(t) * si, day = -rx * sin(t) * si + ry * cos(t) * co;
+    double dbx = -rx * sin(t2) * co - ry * cos(t2) * si, dby = -rx * sin(t2) * si + ry * cos(t2) * co;
+    pcubic(s, ax + kk * dax, ay + kk * day, bx - kk * dbx, by - kk * dby, bx, by);
+  }
+}
+// SVG path data -> the painter's commands, each point mapped by m and moved by the viewBox origin
+static void flatten(const char *d, const double m[6], double vx, double vy, dvec *o) {
+  pathst s = { 0 }; s.m = m; s.vx = vx; s.vy = vy; s.o = o; s.n = tokenize(d, &s.t);
+  char prev = 0;
+  while (s.i < s.n) {
+    if (s.t[s.i].cmd) s.cmd = s.t[s.i++].s[0];
+    else if (!s.cmd) { free(s.t); fail("path data does not start with a command"); }
+    int rel = s.cmd >= 'a'; char C = (char)(rel ? s.cmd - 32 : s.cmd); double ox = rel ? s.x : 0, oy = rel ? s.y : 0;
+    switch (C) {
+      case 'M': { double nx = ox + pnum(&s), ny = oy + pnum(&s); dpush(o, 0); ppt(&s, nx, ny); s.x = s.sx = nx; s.y = s.sy = ny; s.cmd = rel ? 'l' : 'L'; break; }
+      case 'L': { double nx = ox + pnum(&s), ny = oy + pnum(&s); dpush(o, 1); ppt(&s, nx, ny); s.x = nx; s.y = ny; break; }
+      case 'H': { double nx = ox + pnum(&s); dpush(o, 1); ppt(&s, nx, s.y); s.x = nx; break; }
+      case 'V': { double ny = oy + pnum(&s); dpush(o, 1); ppt(&s, s.x, ny); s.y = ny; break; }
+      case 'C': { double a[6]; for (int k = 0; k < 6; k++) a[k] = (k & 1 ? oy : ox) + pnum(&s); pcubic(&s, a[0], a[1], a[2], a[3], a[4], a[5]); break; }
+      case 'S': {
+        double x1 = s.x, y1 = s.y; if (prev == 'C' || prev == 'S') { x1 = 2 * s.x - s.cx; y1 = 2 * s.y - s.cy; }
+        double x2 = ox + pnum(&s), y2 = oy + pnum(&s), nx = ox + pnum(&s), ny = oy + pnum(&s); pcubic(&s, x1, y1, x2, y2, nx, ny); break;
+      }
+      case 'Q': case 'T': {
+        double x1, y1;
+        if (C == 'Q') { x1 = ox + pnum(&s); y1 = oy + pnum(&s); }
+        else if (prev == 'Q' || prev == 'T') { x1 = 2 * s.x - s.qx; y1 = 2 * s.y - s.qy; } else { x1 = s.x; y1 = s.y; }
+        double nx = ox + pnum(&s), ny = oy + pnum(&s), x = s.x, y = s.y;
+        pcubic(&s, x + 2.0 / 3 * (x1 - x), y + 2.0 / 3 * (y1 - y), nx + 2.0 / 3 * (x1 - nx), ny + 2.0 / 3 * (y1 - ny), nx, ny);
+        s.qx = x1; s.qy = y1; break;
+      }
+      case 'A': {
+        double rx = pnum(&s), ry = pnum(&s), rot = pnum(&s), large = pflag(&s), sweep = pflag(&s), nx = ox + pnum(&s), ny = oy + pnum(&s);
+        parc(&s, s.x, s.y, rx, ry, rot, large, sweep, nx, ny); s.x = nx; s.y = ny; break;
+      }
+      case 'Z': dpush(o, 4); s.x = s.sx; s.y = s.sy; break;
+      default: { char c = s.cmd; free(s.t); fail("path command %c", c); }
+    }
+    prev = C;
+  }
+  free(s.t);
+}
+
+long car_symbol_glyph(car *c, const char *name, size_t nl, int weight, int size, double *out, long cap, char *why, size_t whylen) {
+  if (why && whylen) why[0] = 0;
+  facet *f = find_facet(c, name, nl);
+  if (!f || f->ident < 0) return 0;
+  rend *pick = NULL, *regular = NULL, *first = NULL;
+  #define GW(r) (K(r, A_GLYPH_WEIGHT) >= 1 && K(r, A_GLYPH_WEIGHT) <= 9 ? K(r, A_GLYPH_WEIGHT) : 4)
+  #define GS(r) (K(r, A_GLYPH_SIZE) >= 1 && K(r, A_GLYPH_SIZE) <= 3 ? K(r, A_GLYPH_SIZE) : 2)
+  for (int i = 0; i < c->nr; i++) {
+    rend *r = &c->r[i];
+    if (r->type != T_VGLYPH || !((r->has >> A_IDENTIFIER) & 1) || K(r, A_IDENTIFIER) != f->ident) continue;
+    if (!first) first = r;
+    if (!pick && GW(r) == weight && GS(r) == size) pick = r;
+    if (!regular && GW(r) == 4 && GS(r) == 2) regular = r;
+  }
+  if (!pick) pick = regular ? regular : first;
+  if (!pick) return 0;
+  if (pick->glyph_metrics.n < 36) { snprintf(why, whylen, "the symbol \"%.*s\" has no glyph metrics record of the known form (TLV 1018)", (int)nl, name); return -1; }
+  char err[300]; trap t = { .err = err, .errlen = sizeof err }; trap *prev = T; T = &t;
+  dvec v = { 0 }; char *svg = NULL;
+  if (setjmp(t.jb)) { T = prev; free(v.v); free(svg); snprintf(why, whylen, "the symbol \"%.*s\"'s glyph could not be read (%s)", (int)nl, name, err); return -1; }
+  span m = pick->glyph_metrics; float fm[7]; for (int i = 0; i < 7; i++) { uint32_t u = le32(m, 8 + 4 * (size_t)i); memcpy(&fm[i], &u, 4); }
+  dpush(&v, GW(pick)); dpush(&v, GS(pick)); dpush(&v, le32(m, 4)); for (int i = 0; i < 7; i++) dpush(&v, fm[i]);
+  size_t sl; uint8_t *raw = raw_data(pick, &sl); svg = malloc(sl + 1); memcpy(svg, raw, sl); svg[sl] = 0; free(raw);
+  char attr[4096];
+  const char *vbp = strstr(svg, "viewBox=\"");
+  if (!vbp) fail("its compiled SVG has no viewBox");
+  double vb[4] = { 0 }; { const char *e = strchr(vbp + 9, '"'); size_t n = e ? (size_t)(e - vbp - 9) : 0; if (n >= sizeof attr) n = sizeof attr - 1; memcpy(attr, vbp + 9, n); attr[n] = 0; nums(attr, vb, 4); }
+  dpush(&v, vb[2]); dpush(&v, vb[3]);
+  size_t count_at = v.n; dpush(&v, 0);
+  double stack[64][6] = { { 1, 0, 0, 1, 0, 0 } }; int depth = 0, count = 0;
+  for (const char *p = strchr(svg, '<'); p; p = strchr(p + 1, '<')) {
+    int close = p[1] == '/'; const char *el = p + 1 + close; int isg = el[0] == 'g' && (el[1] == ' ' || el[1] == '>' || el[1] == '/' || el[1] == '\t' || el[1] == '\n');
+    int isp = !strncmp(el, "path", 4) && (el[4] == ' ' || el[4] == '>' || el[4] == '/' || el[4] == '\t' || el[4] == '\n');
+    if (!isg && !isp) continue;
+    const char *e = strchr(p, '>'); if (!e) break;
+    const char *tag = el + (isg ? 1 : 4); size_t tl = (size_t)(e - tag); int self = tl && tag[tl - 1] == '/';
+    if (isg) {
+      if (close) { if (depth) depth--; }
+      else if (!self) { double tm[6]; svg_transform(svg_attr(tag, tl, "transform", attr, sizeof attr) ? attr : NULL, tm); if (depth < 63) { mmul(stack[depth], tm, stack[depth + 1]); depth++; } }
+      continue;
+    }
+    if (close) continue;
+    char *d = malloc(tl + 1);
+    if (!svg_attr(tag, tl, "d", d, tl + 1)) { free(d); continue; }
+    double tm[6], pm[6]; svg_transform(svg_attr(tag, tl, "transform", attr, sizeof attr) ? attr : NULL, tm); mmul(stack[depth], tm, pm);
+    int evenodd = 0;
+    if (svg_attr(tag, tl, "fill-rule", attr, sizeof attr)) evenodd = !strcmp(attr, "evenodd");
+    else if (svg_attr(tag, tl, "style", attr, sizeof attr)) { char *fr = strstr(attr, "fill-rule:"); if (fr) { fr += 10; while (*fr == ' ') fr++; evenodd = !strncmp(fr, "evenodd", 7); } }
+    dpush(&v, evenodd); size_t n_at = v.n; dpush(&v, 0);
+    flatten(d, pm, vb[0], vb[1], &v); free(d);
+    v.v[n_at] = (double)(v.n - n_at - 1); count++;
+  }
+  T = prev;
+  v.v[count_at] = count;
+  #undef GW
+  #undef GS
+  long n = (long)v.n;
+  if (out) memcpy(out, v.v, sizeof(double) * (size_t)(cap < n ? cap : n));
+  free(v.v); free(svg);
+  return n;
 }
 
 int car_name_count(car *c) { return c->nfacets; }
